@@ -132,27 +132,30 @@ async function doLogin(form) {
   } else {
     req.email = form.email.value.trim();
     l.email = req.email;
-    if (form.twoStepMethod && form.twoStepMethod.value) { req.method = form.twoStepMethod.value; req.code = form.code.value.trim(); }
   }
+  if (form.twoStepMethod && form.twoStepMethod.value) req.method = form.twoStepMethod.value;
+  if (form.code) req.code = form.code.value.trim();
   req.password = secretValue(form, "password");
   // the editable boxes have no "required"; check them by hand
   const empty = ["clientSecret", "password"].find((n) => form.querySelector(`[data-secret="${n}"]`) && !secretValue(form, n));
   if (empty) { form.querySelector(`[data-secret="${empty}"]`).focus(); return; }
+  if (form.code && l.twoStep && l.twoStep.stage === "code" && !req.code) { form.code.focus(); return; }
   app.localBusy = t("login_running");
   app.error = null;
   render();
   try {
     const res = await api("POST", "/api/login", req);
     if (res.twoStep) {
-      l.twoStep = res.message || "";
+      l.twoStep = { stage: res.stage || "method", kind: res.kind || "", message: res.message || "" };
     } else {
       l.twoStep = null;
-
       app.server = await api("GET", "/api/state");
       if (app.server.hasPlan) await loadPlan();
     }
   } catch (e) {
     app.error = e.message;
+    // a rejected code ends the waiting CLI attempt; start over cleanly
+    if (l.twoStep && l.twoStep.stage === "code") l.twoStep = null;
   } finally {
     app.localBusy = null;
     render();
@@ -405,6 +408,17 @@ function viewLogin() {
   const l = app.login;
   const running = !!app.localBusy;
   const tab = (k) => `<button type="button" data-tab="${k}" class="${l.tab === k ? "on" : ""}">${esc(t("tab_" + k))}</button>`;
+  const ts = l.twoStep;
+  let twostep = "";
+  if (ts) {
+    const kind = ts.kind || "";
+    const title = kind === "device" ? t("twostep_device_title") : t("twostep_title");
+    const hint = ts.stage === "method" ? t("twostep_email_hint") : t("twostep_code_hint_" + (kind || "default"));
+    const method = ts.stage === "method" ? `<label class="field" style="flex:1"><span>${esc(t("twostep_method"))}</span><select name="twoStepMethod">
+        ${["0", "1", "3"].map((m) => `<option value="${m}" ${l.method === m ? "selected" : ""}>${esc(t("method_" + m))}</option>`).join("")}</select></label>` : "";
+    twostep = `<div class="msg info"><b>${esc(title)}</b>${ts.message ? "<br>" + esc(ts.message) : ""}<br>${esc(hint)}</div>
+      <div class="row">${method}<label class="field" style="flex:1"><span>${esc(t("twostep_code"))}</span><input type="text" name="code" inputmode="numeric" autocomplete="one-time-code"></label></div>`;
+  }
   return `<form class="panel narrow" id="loginForm" autocomplete="off"><h2>${esc(t("login_title"))}</h2><p>${esc(t("login_text"))}</p>
     <label class="field"><span>${esc(t("server"))}</span><select name="server">
       ${["us", "eu", "self"].map((k) => `<option value="${k}" ${l.server === k ? "selected" : ""}>${esc(t("server_" + k))}</option>`).join("")}</select></label>
@@ -415,10 +429,7 @@ function viewLogin() {
       <label class="field"><span>${esc(t("client_secret"))}</span>${secretInput("clientSecret")}</label>`
       : `<label class="field"><span>${esc(t("email"))}</span><input type="email" name="email" required autocomplete="off"></label>`}
     <label class="field"><span>${esc(t("master_password"))}</span>${secretInput("password")}</label>
-    ${l.twoStep !== null && l.tab === "password" ? `<div class="msg info"><b>${esc(t("twostep_title"))}</b>${l.twoStep ? "<br>" + esc(l.twoStep) : ""}<br>${esc(t("twostep_email_hint"))}</div>
-      <div class="row"><label class="field" style="flex:1"><span>${esc(t("twostep_method"))}</span><select name="twoStepMethod">
-        ${["0", "1", "3"].map((m) => `<option value="${m}" ${l.method === m ? "selected" : ""}>${esc(t("method_" + m))}</option>`).join("")}</select></label>
-      <label class="field" style="flex:1"><span>${esc(t("twostep_code"))}</span><input type="text" name="code" inputmode="numeric" autocomplete="one-time-code"></label></div>` : ""}
+    ${twostep}
     <div class="row" style="margin-top:14px"><button class="btn" type="submit" ${running ? "disabled" : ""}>${running ? '<span class="spinner"></span>' : ""}${esc(running ? t("login_running") : t("login_button"))}</button></div></form>`;
 }
 
@@ -759,7 +770,10 @@ function bind(view) {
       if (f[name] && !f[name].value && value && !app.login.filled?.[name]) { f[name].value = value; (app.login.filled ||= {})[name] = true; }
     }
     const pw = f.querySelector('[data-secret="password"]');
-    if (app.login.prefilled && !document.activeElement?.closest?.("#loginForm") && pw) pw.focus();
+    if (app.login.twoStep && app.login.twoStep.stage === "code") {
+      const c = f.querySelector('[name="code"]');
+      if (c) c.focus();
+    } else if (app.login.prefilled && !document.activeElement?.closest?.("#loginForm") && pw) pw.focus();
     f.querySelectorAll("div[data-secret]").forEach((el) => {
       el.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); f.requestSubmit(); } };
       el.oncopy = el.oncut = (e) => e.preventDefault();
