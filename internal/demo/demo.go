@@ -4,7 +4,6 @@ package demo
 
 import (
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/MiDniGG/bitmerger/internal/bw"
@@ -32,7 +31,7 @@ func (b *Backend) Login(r bw.LoginRequest) error {
 		return errors.New("Master password is required.")
 	}
 	if r.Password == "2fa" && r.Code == "" {
-		return fmt.Errorf("%w: Two-step login code is required.", bw.ErrTwoStep)
+		return &bw.TwoStepError{Stage: "code", Message: "Two-step login code is required."}
 	}
 	b.unlocked, b.email = true, r.Email
 	if b.email == "" {

@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +24,9 @@ type Client struct {
 	mu      sync.Mutex
 	session string
 	serve   *serveConn
+
+	loginMu sync.Mutex
+	pending *pendingLogin // waiting CLI process, protected by mu
 }
 
 // NewClient prepares a client with a fresh data directory.
@@ -153,59 +155,6 @@ type LoginRequest struct {
 	Code         string `json:"code"`
 	ClientID     string `json:"clientId"`
 	ClientSecret string `json:"clientSecret"`
-}
-
-// ErrTwoStep means the server wants a two-step code.
-var ErrTwoStep = errors.New("two-step login required")
-
-// Login logs in and unlocks. With ClientID set it uses the personal API key.
-func (c *Client) Login(r LoginRequest) error {
-	if st, err := c.Status(); err == nil && st.Status != "unauthenticated" {
-		_, _ = c.run(nil, "logout")
-	}
-	if r.Server != "" {
-		if _, err := c.run(nil, "config", "server", r.Server); err != nil {
-			return err
-		}
-	}
-	pwEnv := []string{"BITMERGER_PW=" + r.Password}
-	if r.ClientID != "" {
-		env := []string{"BW_CLIENTID=" + r.ClientID, "BW_CLIENTSECRET=" + r.ClientSecret}
-		if _, err := c.run(env, "login", "--apikey"); err != nil {
-			return err
-		}
-		key, err := c.run(pwEnv, "unlock", "--passwordenv", "BITMERGER_PW", "--raw")
-		if err != nil {
-			return err
-		}
-		c.setSession(key)
-		c.rememberDevice()
-		return nil
-	}
-	args := []string{"login", r.Email, "--passwordenv", "BITMERGER_PW", "--raw"}
-	if r.Method != "" {
-		args = append(args, "--method", r.Method)
-		if r.Code != "" {
-			args = append(args, "--code", r.Code)
-		}
-	}
-	key, err := c.run(pwEnv, args...)
-	if err != nil {
-		var ce *CLIError
-		if errors.As(err, &ce) && r.Code == "" && looksLikeTwoStep(ce.Message) {
-			return fmt.Errorf("%w: %s", ErrTwoStep, ce.Message)
-		}
-		return err
-	}
-	c.setSession(key)
-	c.rememberDevice()
-	return nil
-}
-
-func looksLikeTwoStep(msg string) bool {
-	m := strings.ToLower(msg)
-	return strings.Contains(m, "two-step") || strings.Contains(m, "two step") ||
-		strings.Contains(m, "verification code") || strings.Contains(m, "code is required")
 }
 
 func (c *Client) setSession(key string) {
@@ -415,9 +364,14 @@ func (c *Client) Password(id string) (string, error) {
 // Close logs out and removes all local data of this session.
 func (c *Client) Close() {
 	c.mu.Lock()
+	p := c.pending
+	c.pending = nil
 	s := c.serve
 	c.serve = nil
 	c.mu.Unlock()
+	if p != nil {
+		p.stop()
+	}
 	s.stop()
 	_, _ = c.run(nil, "logout")
 	c.mu.Lock()

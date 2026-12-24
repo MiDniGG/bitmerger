@@ -114,6 +114,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	err := client.Login(req)
+	var ts *bw.TwoStepError
+	if errors.As(err, &ts) {
+		writeJSON(w, map[string]any{"twoStep": true, "stage": ts.Stage, "kind": ts.Kind, "message": ts.Message})
+		return
+	}
 	if errors.Is(err, bw.ErrTwoStep) {
 		writeJSON(w, map[string]any{"twoStep": true, "message": strings.TrimPrefix(err.Error(), bw.ErrTwoStep.Error()+": ")})
 		return
